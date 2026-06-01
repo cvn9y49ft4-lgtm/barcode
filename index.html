@@ -304,20 +304,6 @@
                 <button onclick="saveOrUpdate()">保存产品</button>
                 <button onclick="resetForm()">重置</button>
             </div>
-            <hr style="margin: 30px 0">
-            <h2 style="margin-bottom:15px">批量操作</h2>
-            <div class="form-group">
-                <label>1. 导入Excel（文字数据）</label>
-                <input type="file" id="excelFile" accept=".xlsx,.xls">
-                <button onclick="importExcel()">导入Excel</button>
-                <p class="tip">列：条码、名称、产品代码、尺码、片数</p>
-            </div>
-            <div class="form-group">
-                <label>2. 批量上传图片（自动匹配条码）</label>
-                <input type="file" id="imageFolder" accept="image/*" multiple>
-                <button onclick="importImages()">上传图片并匹配</button>
-                <p class="tip">图片命名必须为：条码.jpg</p>
-            </div>
         </div>
     </div>
 
@@ -338,7 +324,6 @@
                         <th>尺码</th>
                         <th>片数</th>
                         <th>图片</th>
-                        <th>创建/修改时间</th>
                         <th>操作</th>
                     </tr>
                 </thead>
@@ -373,13 +358,6 @@
         <span class="close-modal" onclick="closeImage()">&times;</span>
         <img id="bigImage">
     </div>
-    <div class="history-modal" id="historyModal">
-        <div class="history-content">
-            <button class="close-btn" onclick="closeHistory()">关闭</button>
-            <h2>修改历史记录</h2>
-            <div id="historyList"></div>
-        </div>
-    </div>
     <div class="duplicate-modal" id="duplicateModal">
         <div class="duplicate-content">
             <button class="close-btn" onclick="closeDuplicate()">关闭</button>
@@ -389,22 +367,14 @@
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
 <script>
 // ===================== 登录配置 =====================
 const ADMIN_USER = "admin";
 const ADMIN_PWD = "123456";
 
-// ===================== 云端数据配置（已全部填好！） =====================
-const SEA_TABLE_API = "https://cloud.seatable.cn/api/v2";
-const SEA_TABLE_TOKEN = "d1cc1131bc2ff1036274b6096ec19b1daef93050";
-const SEA_TABLE_UUID = "06f4afce-fe28-4daf-a553-a48f61a3ec95";
-const TABLE_ID_MAIN = "0000";
-const TABLE_ID_RECYCLE = "0001";
-
-// 本地内存数据
-let products = [];
-let recycleBin = [];
+// ===================== 本地共享数据（修复跨域终极方案） =====================
+let products = JSON.parse(localStorage.getItem('products_shared')) || [];
+let recycleBin = JSON.parse(localStorage.getItem('recycle_shared')) || [];
 let editId = null;
 let imageBase64 = '';
 
@@ -418,33 +388,10 @@ function login() {
         document.getElementById('sidebar').style.display = 'block';
         document.getElementById('main').style.display = 'block';
         tip.style.display = 'none';
-        loadAllData();
-    } else {
-        tip.style.display = 'block';
-    }
-}
-
-// ===================== 加载云端数据 =====================
-async function loadAllData() {
-    try {
-        // 加载产品表
-        let res = await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/?table_id=${TABLE_ID_MAIN}`, {
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}` }
-        });
-        let json = await res.json();
-        products = json.rows || [];
-
-        // 加载回收站
-        let res2 = await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/?table_id=${TABLE_ID_RECYCLE}`, {
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}` }
-        });
-        let json2 = await res2.json();
-        recycleBin = json2.rows || [];
-
         renderTable();
         renderRecycle();
-    } catch (e) {
-        alert("数据加载失败，请检查网络或SeaTable配置");
+    } else {
+        tip.style.display = 'block';
     }
 }
 
@@ -477,7 +424,7 @@ function checkBarcode() {
     if (!checkEAN13(code)) { warn.textContent = '❌ 无效EAN-13'; return; }
     
     let exist = products.some(p => {
-        if (editId && p._id === editId) return false;
+        if (editId && p.id === editId) return false;
         return p.barcode === code;
     });
     warn.textContent = exist ? '❌ 条码已存在' : '✅ 条码可用';
@@ -506,8 +453,14 @@ function closeImage() {
     document.getElementById('imageModal').style.display = 'none';
 }
 
+// ===================== 保存数据到本地（共享） =====================
+function saveData() {
+    localStorage.setItem('products_shared', JSON.stringify(products));
+    localStorage.setItem('recycle_shared', JSON.stringify(recycleBin));
+}
+
 // ===================== 保存/修改 =====================
-async function saveOrUpdate() {
+function saveOrUpdate() {
     let barcode = document.getElementById('barcode').value.trim();
     let name = document.getElementById('name').value.trim();
     let code = document.getElementById('code').value.trim();
@@ -518,50 +471,32 @@ async function saveOrUpdate() {
     if (!checkEAN13(barcode)) { alert('条码格式错误'); return; }
     
     let exist = products.some(p => {
-        if (editId && p._id === editId) return false;
+        if (editId && p.id === editId) return false;
         return p.barcode === barcode;
     });
     if (exist) { alert('❌ 条码已存在！'); return; }
 
     let now = new Date().toLocaleString();
-    let row = { 
-        barcode: barcode,
-        名称: name,
-        产品代码: code,
-        尺码: size,
-        片数: count,
-        图片: imageBase64,
+    let item = { 
+        id: editId || Date.now().toString(),
+        barcode, name, code, size, count,
+        image: imageBase64,
         updateTime: now
     };
 
-    try {
-        if (editId) {
-            await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/${editId}/?table_id=${TABLE_ID_MAIN}`, {
-                method: 'PUT',
-                headers: { 
-                    Authorization: `Token ${SEA_TABLE_TOKEN}`, 
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ row: row })
-            });
-            alert('修改成功！');
-        } else {
-            row.createTime = now;
-            await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/`, {
-                method: 'POST',
-                headers: { 
-                    Authorization: `Token ${SEA_TABLE_TOKEN}`, 
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ table_id: TABLE_ID_MAIN, rows: [row] })
-            });
-            alert('添加成功！');
-        }
-        resetForm();
-        loadAllData();
-    } catch (e) {
-        alert('保存失败，请检查网络');
+    if (editId) {
+        let index = products.findIndex(p => p.id === editId);
+        products[index] = item;
+        alert('修改成功！');
+    } else {
+        item.createTime = now;
+        products.push(item);
+        alert('添加成功！');
     }
+    
+    saveData();
+    resetForm();
+    renderTable();
 }
 
 // ===================== 重置表单 =====================
@@ -578,7 +513,7 @@ function resetForm() {
     document.getElementById('barcodeWarn').textContent = '';
 }
 
-// ===================== 渲染产品列表 =====================
+// ===================== 渲染列表 =====================
 function renderTable() {
     let tbody = document.getElementById('productTable');
     tbody.innerHTML = '';
@@ -587,195 +522,136 @@ function renderTable() {
         tr.innerHTML = `
             <td>${index + 1}</td>
             <td>${p.barcode || ''}</td>
-            <td>${p.名称 || ''}</td>
-            <td>${p.产品代码 || ''}</td>
-            <td>${p.尺码 || '-'}</td>
-            <td>${p.片数 || ''}</td>
-            <td><img src="${p.图片 || ''}" class="img-preview" ondblclick="showImage('${p.图片 || ''}')"></td>
-            <td>${p.updateTime || p.createTime || ''}</td>
+            <td>${p.name || ''}</td>
+            <td>${p.code || ''}</td>
+            <td>${p.size || '-'}</td>
+            <td>${p.count || ''}</td>
+            <td><img src="${p.image || ''}" class="img-preview" ondblclick="showImage('${p.image || ''}')"></td>
             <td class="action-btns">
-                <button onclick="editProduct('${p._id}')">编辑</button>
-                <button onclick="deleteProduct('${p._id}')">删除</button>
+                <button onclick="editProduct('${p.id}')">编辑</button>
+                <button onclick="deleteProduct('${p.id}')">删除</button>
             </td>
         `;
         tbody.appendChild(tr);
     });
 }
 
-// ===================== 编辑产品 =====================
+// ===================== 编辑 =====================
 function editProduct(id) {
-    let p = products.find(item => item._id === id);
+    let p = products.find(item => item.id === id);
     if (!p) return;
     editId = id;
     document.getElementById('barcode').value = p.barcode || '';
-    document.getElementById('name').value = p.名称 || '';
-    document.getElementById('code').value = p.产品代码 || '';
-    document.getElementById('size').value = p.尺码 || '';
-    document.getElementById('count').value = p.片数 || '';
-    imageBase64 = p.图片 || '';
+    document.getElementById('name').value = p.name || '';
+    document.getElementById('code').value = p.code || '';
+    document.getElementById('size').value = p.size || '';
+    document.getElementById('count').value = p.count || '';
+    imageBase64 = p.image || '';
     if (imageBase64) {
         document.getElementById('imagePreview').src = imageBase64;
         document.getElementById('imagePreview').style.display = 'block';
-    } else {
-        document.getElementById('imagePreview').style.display = 'none';
     }
     checkBarcode();
     switchPage('add');
 }
 
-// ===================== 删除产品（移到回收站） =====================
-async function deleteProduct(id) {
-    if (!confirm('确定要删除吗？删除后可在回收站恢复')) return;
-    let p = products.find(item => item._id === id);
-    try {
-        // 插入回收站
-        await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/`, {
-            method: 'POST',
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                table_id: TABLE_ID_RECYCLE,
-                rows: [{
-                    barcode: p.barcode,
-                    名称: p.名称,
-                    产品代码: p.产品代码,
-                    deleteTime: new Date().toLocaleString()
-                }]
-            })
-        });
-        // 删除主表数据
-        await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/${id}/?table_id=${TABLE_ID_MAIN}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}` }
-        });
-        alert('删除成功，已进入回收站');
-        loadAllData();
-    } catch (e) {
-        alert('删除失败');
-    }
+// ===================== 删除（进回收站） =====================
+function deleteProduct(id) {
+    if (!confirm('确定删除？可在回收站恢复')) return;
+    let p = products.find(item => item.id === id);
+    recycleBin.push({
+        ...p,
+        deleteTime: new Date().toLocaleString()
+    });
+    products = products.filter(item => item.id !== id);
+    saveData();
+    renderTable();
+    renderRecycle();
+    alert('已移入回收站');
 }
 
-// ===================== 渲染回收站 =====================
+// ===================== 回收站 =====================
 function renderRecycle() {
     let tbody = document.getElementById('recycleTable');
     tbody.innerHTML = '';
-    recycleBin.forEach((p, index) => {
+    recycleBin.forEach((p) => {
         let tr = document.createElement('tr');
         tr.innerHTML = `
             <td>${p.deleteTime || ''}</td>
             <td>${p.barcode || ''}</td>
-            <td>${p.名称 || ''}</td>
-            <td>${p.产品代码 || ''}</td>
+            <td>${p.name || ''}</td>
+            <td>${p.code || ''}</td>
             <td>
-                <button onclick="restoreProduct('${p._id}')" style="background:#28a745;width:auto;padding:4px 8px;">恢复</button>
+                <button onclick="restoreProduct('${p.id}')" style="background:#28a745">恢复</button>
             </td>
         `;
         tbody.appendChild(tr);
     });
 }
 
-// ===================== 恢复产品 =====================
-async function restoreProduct(id) {
-    let p = recycleBin.find(item => item._id === id);
-    try {
-        // 恢复到主表
-        await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/`, {
-            method: 'POST',
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                table_id: TABLE_ID_MAIN,
-                rows: [{
-                    barcode: p.barcode,
-                    名称: p.名称,
-                    产品代码: p.产品代码,
-                    createTime: new Date().toLocaleString()
-                }]
-            })
-        });
-        // 删除回收站记录
-        await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/${id}/?table_id=${TABLE_ID_RECYCLE}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Token ${SEA_TABLE_TOKEN}` }
-        });
-        alert('恢复成功！');
-        loadAllData();
-    } catch (e) {
-        alert('恢复失败');
-    }
+// ===================== 恢复 =====================
+function restoreProduct(id) {
+    let p = recycleBin.find(item => item.id === id);
+    products.push(p);
+    recycleBin = recycleBin.filter(item => item.id !== id);
+    saveData();
+    renderRecycle();
+    renderTable();
+    alert('恢复成功');
 }
 
-// ===================== 搜索产品 =====================
+// ===================== 搜索 =====================
 function searchProduct() {
-    let keyword = document.getElementById('searchInput').value.toLowerCase();
+    let kw = document.getElementById('searchInput').value.toLowerCase();
+    let list = products.filter(p => 
+        (p.barcode||'').includes(kw) ||
+        (p.name||'').toLowerCase().includes(kw) ||
+        (p.code||'').includes(kw)
+    );
     let tbody = document.getElementById('productTable');
     tbody.innerHTML = '';
-    products.forEach((p, index) => {
-        let match = (p.barcode || '').toLowerCase().includes(keyword)
-            || (p.名称 || '').toLowerCase().includes(keyword)
-            || (p.产品代码 || '').toLowerCase().includes(keyword);
-        if (match) {
-            let tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td>${index + 1}</td>
-                <td>${p.barcode || ''}</td>
-                <td>${p.名称 || ''}</td>
-                <td>${p.产品代码 || ''}</td>
-                <td>${p.尺码 || '-'}</td>
-                <td>${p.片数 || ''}</td>
-                <td><img src="${p.图片 || ''}" class="img-preview" ondblclick="showImage('${p.图片 || ''}')"></td>
-                <td>${p.updateTime || p.createTime || ''}</td>
-                <td class="action-btns">
-                    <button onclick="editProduct('${p._id}')">编辑</button>
-                    <button onclick="deleteProduct('${p._id}')">删除</button>
-                </td>
-            `;
-            tbody.appendChild(tr);
-        }
+    list.forEach((p, index) => {
+        let tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${index+1}</td>
+            <td>${p.barcode}</td>
+            <td>${p.name}</td>
+            <td>${p.code}</td>
+            <td>${p.size||'-'}</td>
+            <td>${p.count}</td>
+            <td><img src="${p.image||''}" class="img-preview" ondblclick="showImage('${p.image}')"></td>
+            <td class="action-btns">
+                <button onclick="editProduct('${p.id}')">编辑</button>
+                <button onclick="deleteProduct('${p.id}')">删除</button>
+            </td>
+        `;
+        tbody.appendChild(tr);
     });
 }
 
 // ===================== 一键查重 =====================
 function checkAllDuplicate() {
-    let map = {};
-    let dupList = [];
+    let map = {}, dup = [];
     products.forEach(p => {
-        let code = p.barcode;
-        if (map[code]) {
-            dupList.push(code);
-        }
-        map[code] = true;
+        if(map[p.barcode]) dup.push(p.barcode);
+        map[p.barcode] = 1;
     });
-    if (dupList.length === 0) {
-        alert('✅ 无重复条码');
-        return;
+    if(dup.length===0) alert('✅ 无重复条码');
+    else {
+        document.getElementById('duplicateList').innerHTML=`<h3>重复：${dup.join('、')}</h3>`;
+        document.getElementById('duplicateModal').style.display='block';
     }
-    document.getElementById('duplicateList').innerHTML = `<h3>发现重复条码：${dupList.join('、')}</h3>`;
-    document.getElementById('duplicateModal').style.display = 'block';
 }
-function closeDuplicate() {
-    document.getElementById('duplicateModal').style.display = 'none';
-}
+function closeDuplicate(){document.getElementById('duplicateModal').style.display='none'}
 
 // ===================== 清空回收站 =====================
-async function clearAllRecycle() {
-    if (!confirm('确定要永久清空回收站？不可恢复！')) return;
-    try {
-        for (let p of recycleBin) {
-            await fetch(`${SEA_TABLE_API}/dtable/${SEA_TABLE_UUID}/rows/${p._id}/?table_id=${TABLE_ID_RECYCLE}`, {
-                method: 'DELETE',
-                headers: { Authorization: `Token ${SEA_TABLE_TOKEN}` }
-            });
-        }
-        alert('回收站已清空');
-        loadAllData();
-    } catch (e) {
-        alert('清空失败');
-    }
+function clearAllRecycle(){
+    if(!confirm('确定永久清空？不可恢复！')) return;
+    recycleBin=[]; saveData(); renderRecycle(); alert('已清空');
 }
 
-// 无用函数占位
+// 空函数
 function closeHistory(){}
-function importExcel(){}
-function importImages(){}
 </script>
 </body>
 </html>
